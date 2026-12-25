@@ -44,6 +44,7 @@ import {
   saveLastLanguage,
   saveNotes,
 } from '../utils/storage';
+import { runRemoteFallback } from '../utils/remoteRunner';
 
 interface ProblemWorkspaceProps {
   problem: SheetItem;
@@ -306,17 +307,31 @@ export const ProblemWorkspace: React.FC<ProblemWorkspaceProps> = ({
     setConsoleTab('output');
     try {
       const currentCode = editorRef.current ? editorRef.current.getValue() : code;
-      const payload =
-        mode === 'tests' && allTestCases.length > 0
-          ? { language, code: currentCode, testCases: allTestCases }
-          : { language, code: currentCode, stdin: stdinText };
+      const runTests = mode === 'tests' && allTestCases.length > 0;
+      const payload = runTests
+        ? { language, code: currentCode, testCases: allTestCases }
+        : { language, code: currentCode, stdin: stdinText };
 
-      const resp = await fetch('/api/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data: RunResponse = await resp.json();
+      let data: RunResponse;
+      try {
+        const resp = await fetch('/api/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!resp.ok && resp.status >= 404) {
+          throw new Error('Local runner unavailable');
+        }
+        data = await resp.json();
+      } catch {
+        data = await runRemoteFallback(
+          language,
+          currentCode,
+          stdinText,
+          runTests ? allTestCases : undefined
+        );
+      }
+
       setRunResult(data);
 
       if (
@@ -332,8 +347,7 @@ export const ProblemWorkspace: React.FC<ProblemWorkspaceProps> = ({
       setRunResult({
         ok: false,
         mode,
-        error:
-          'Could not reach local code runner server (/api/run). Make sure you started the app with `npm run dev`.',
+        error: err instanceof Error ? err.message : 'Execution failed',
       });
     } finally {
       setIsRunning(false);
